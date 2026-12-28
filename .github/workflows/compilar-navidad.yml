@@ -1,0 +1,70 @@
+name: compilar-navidad
+# Compila el mod "Salvando la Navidad" (aparte del de Dedsafío), lo prueba en el juego y publica el jar aquí.
+on:
+  workflow_dispatch:
+    inputs:
+      publicar:
+        description: "Publicar el jar"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency: compilar-navidad
+
+jobs:
+  compilar:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: bajar el código (privado)
+        uses: actions/checkout@v6
+        with:
+          repository: Frankgamer1534/SammyMod
+          ref: navidad
+          token: ${{ secrets.CODIGO_TOKEN }}
+          path: codigo
+          persist-credentials: false
+
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'microsoft'
+
+      - name: compilar
+        working-directory: codigo
+        run: |
+          mkdir -p ../registros
+          chmod +x ./gradlew
+          ./gradlew build --stacktrace > ../registros/build.log 2>&1 && echo "COMPILA" || { tail -60 ../registros/build.log | grep -E "error|warning: \[|FAIL" | head -40; echo "NO COMPILA"; exit 1; }
+          ls build/libs/
+
+      - name: probar en el juego (cliente)
+        continue-on-error: true
+        working-directory: codigo
+        run: |
+          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q xvfb mesa-utils libgl1-mesa-dri > /dev/null
+          timeout 1200 ./gradlew runClientGameTest --stacktrace > ../registros/cliente.log 2>&1 || true
+          mkdir -p ../registros/capturas && cp build/run/clientGameTest/screenshots/*.png ../registros/capturas/ 2>/dev/null || true
+          echo "capturas: $(ls ../registros/capturas | wc -l)"
+          grep -q "NAVIDAD-TEST-OK" ../registros/cliente.log && echo "CLIENTE: prueba completa" || echo "CLIENTE: la prueba no terminó"
+
+      - name: guardar los registros en el repositorio privado
+        if: always()
+        env:
+          T: ${{ secrets.CODIGO_TOKEN }}
+        run: |
+          for f in registros/*.log; do [ -f "$f" ] && tail -c 400000 "$f" > "$f.tmp" && mv "$f.tmp" "$f"; done
+          echo "$(git -C codigo rev-parse HEAD) ${{ job.status }} $(date -u +%FT%TZ)" > registros/status.txt
+          cd registros && git init -q -b ci-navidad && git add -A
+          git -c user.name=SammyAngry -c user.email=franklinbermudez7242@gmail.com commit -qm "registro de la compilación"
+          git push -q -f "https://x-access-token:${T}@github.com/Frankgamer1534/SammyMod.git" ci-navidad && echo "registros guardados"
+
+      - name: publicar el jar
+        if: success() && inputs.publicar
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: navidad-build-${{ github.run_number }}
+          name: Salvando la Navidad build ${{ github.run_number }}
+          make_latest: false
+          files: codigo/build/libs/salvando-la-navidad-*.jar
